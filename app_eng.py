@@ -6,24 +6,27 @@ from oauth2client.service_account import ServiceAccountCredentials
 # --- Hide Streamlit default UI elements (menu, footer, header, GitHub icon, Manage app) ---
 hide_streamlit_style = """
     <style>
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    header {visibility: hidden;}
-    a[data-testid="stAppGithubIcon"] {display: none !important;}
-    div[data-testid="stToolbar"] {display: none !important;}
-    div[data-testid="stDecoration"] {display: none !important;}
-    div[data-testid="stConnectionStatus"] {display: none !important;}
+    #MainMenu {visibility: hidden;}                  /* Hide hamburger menu */
+    footer {visibility: hidden;}                     /* Hide footer */
+    header {visibility: hidden;}                     /* Hide Streamlit header */
+    a[data-testid="stAppGithubIcon"] {display: none !important;}  /* Hide GitHub icon (old selector) */
+    div[data-testid="stToolbar"] {display: none !important;}      /* Hide GitHub icon (new toolbar) */
+    div[data-testid="stDecoration"] {display: none !important;}   /* Hide Streamlit branding */
+    div[data-testid="stConnectionStatus"] {display: none !important;}  /* Hide Manage app button */
     </style>
 """
 st.markdown(hide_streamlit_style, unsafe_allow_html=True)
 
 # --- Google Sheets setup ---
+# Make sure you have a [gcp_service_account] block in .streamlit/secrets.toml
+# with your service account JSON fields.
 creds_dict = dict(st.secrets["gcp_service_account"])
 scope = ["https://spreadsheets.google.com/feeds",
          "https://www.googleapis.com/auth/drive"]
 creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
 client = gspread.authorize(creds)
-sheet = client.open("DASS21_Results_Malay").sheet1  # keep sheet name if you want continuity
+# Keep the same sheet name for continuity, or rename if you made a new sheet
+sheet = client.open("DASS21_Results_Malay").sheet1
 
 # --- General Information ---
 st.title("UniKL Healthy Mind Screening (DASS-21)")
@@ -40,7 +43,7 @@ campus_name = st.selectbox("Campus", campus_list)
 
 phone_number = st.text_input("Phone Number")
 
-# --- DASS-21 Questions in English (aligned to your Malay list/order) ---
+# --- DASS-21 Questions in English (aligned with the Malay list/order) ---
 questions_texts = [
     "I found it hard to relax.",
     "I was aware of dryness of my mouth.",
@@ -65,14 +68,14 @@ questions_texts = [
     "I felt that life was meaningless."
 ]
 
-# Categories (standard DASS-21 mapping; keeping your indices)
+# Categories (standard DASS-21 mapping; indices are 1-based to match the radio loop below)
 categories = {
-    "Stress": [1, 6, 8, 11, 12, 14, 18],
-    "Anxiety": [2, 4, 7, 9, 15, 19, 20],
-    "Depression": [3, 5, 10, 13, 16, 17, 21]
+    "Stress":    [1, 6, 8, 11, 12, 14, 18],
+    "Anxiety":   [2, 4, 7, 9, 15, 19, 20],
+    "Depression":[3, 5, 10, 13, 16, 17, 21]
 }
 
-# Response scale (standard DASS phrasing; preserves your 0–3 coding)
+# Response scale (standard DASS phrasing; preserves 0–3 coding)
 options = {
     0: "Did not apply to me at all",
     1: "Applied to me to some degree, or some of the time",
@@ -90,6 +93,23 @@ for i, q in enumerate(questions_texts, start=1):
         index=None
     )
 
+# --- Severity bands (kept your thresholds; just translated labels) ---
+severity = {
+    "Depression": [(0, 5, "Normal"), (6, 7, "Mild"), (8, 10, "Moderate"),
+                   (11, 14, "Severe"), (15, 100, "Extremely Severe")],
+    "Anxiety":    [(0, 4, "Normal"), (5, 6, "Mild"), (7, 8, "Moderate"),
+                   (9, 10, "Severe"), (11, 100, "Extremely Severe")],
+    "Stress":     [(0, 7, "Normal"), (8, 9, "Mild"), (10, 13, "Moderate"),
+                   (14, 17, "Severe"), (18, 100, "Extremely Severe")]
+}
+
+def band_label(bands, v, default="Unknown"):
+    """Return the label for value v given [ (low, high, label), ... ]."""
+    for low, high, label in bands:
+        if low <= v <= high:
+            return label
+    return default
+
 # --- Submit Button ---
 if st.button("Submit"):
     # Validation: Student ID and Campus must be filled
@@ -105,6 +125,27 @@ if st.button("Submit"):
         for category, qnums in categories.items():
             scores[category] = sum(responses[q] for q in qnums)
 
-        # Severity interpretation (kept your thresholds; just translated labels)
-        severity = {
-            "Depression": [(0,5,"Normal"), (6,7,"Mild"), (8,]()
+        # Determine levels
+        results = {}
+        for category, value in scores.items():
+            results[f"Level_{category}"] = band_label(severity[category], value)
+
+        # Show results
+        st.subheader("Your Results")
+        for category in ["Stress", "Anxiety", "Depression"]:
+            st.write(f"**{category}: {scores[category]} → {results[f'Level_{category}']}**")
+
+        # Save to Google Sheets
+        row = [
+            str(datetime.datetime.now()),
+            student_name,
+            student_id,
+            campus_name,
+            phone_number
+        ] + list(responses.values()) + [
+            scores["Stress"], scores["Anxiety"], scores["Depression"],
+            results["Level_Stress"], results["Level_Anxiety"], results["Level_Depression"]
+        ]
+        sheet.append_row(row)
+
+        st.success("✅ Your responses have been recorded by UniKL Counsellor.")
